@@ -1,70 +1,73 @@
 # APB Slave — Verilog
 
-AMBA APB4-compliant slave peripheral implemented in synthesisable Verilog.  
-Specification reference: *ARM IHI0024E — AMBA APB Protocol Specification*.
-
----
+An AMBA APB4-compliant slave peripheral implemented in synthesisable Verilog. Provides an internal register file with byte-granular writes, wait-state and error signalling, per the *ARM IHI0024E — AMBA APB Protocol Specification*.
 
 ## Features
 
-- Full **APB4** signal support: `PREADY`, `PSLVERR`, `PSTRB` (byte-enable), `PPROT`
-- Three-state FSM: **IDLE → SETUP → ACCESS** per the AMBA specification
+- Full AMBA APB4 protocol compliance (SETUP + ACCESS two-phase transfer)
+- Three-state FSM: IDLE → SETUP → ACCESS per the AMBA specification
 - Zero wait-state transfers (single-cycle ACCESS phase)
-- Internal **16 × 32-bit register file** (word-addressed)
-- **Byte-granular writes** via `PSTRB`
+- Internal 16 × 32-bit register file (word-addressed)
+- Byte-granular writes via `PSTRB`
 - `PSLVERR` on misaligned or out-of-range addresses
-- Back-to-back transfer support (no dead cycle required between transactions)
+- Back-to-back transfer support (no dead cycle between transactions)
 - Active-low synchronous reset (`PRESETn`) clears all registers and outputs
-- Fully parameterised: address width, data width, and register count
-
----
+- Parameterisable address width, data width, and register count
 
 ## Repository Layout
 
 ```
 .
 ├── rtl/
-│   └── apb_slave.v       # Synthesisable APB4 slave
+│   └── apb_slave.v        # Synthesisable APB4 slave
 ├── tb/
-│   └── apb_slave_tb.v    # Self-checking testbench (23 test cases)
-├── sim/                  # Simulation artefacts — git-ignored
-├── Makefile
+│   └── apb_slave_tb.v     # Self-checking testbench
+├── sim/                   # Simulation artefacts (git-ignored)
+├── Makefile               # Icarus Verilog simulation flow
+├── LICENSE
 └── README.md
 ```
 
----
+## Parameters
 
-## Module Interface
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `ADDR_WIDTH` | 32 | Address bus width in bits |
+| `DATA_WIDTH` | 32 | Data bus width in bits (32 or 64) |
+| `NUM_REGS` | 16 | Number of registers (power of 2) |
 
-```
-module apb_slave #(
-    parameter ADDR_WIDTH = 32,   // address bus width
-    parameter DATA_WIDTH = 32,   // data bus width (32 or 64)
-    parameter NUM_REGS   = 16    // number of registers (power-of-2)
-) (
-    // Global
-    input  PCLK,          // bus clock
-    input  PRESETn,       // active-low reset
+## Ports
 
-    // Slave inputs
-    input  [ADDR_WIDTH-1:0]   PADDR,    // byte address
-    input  [2:0]              PPROT,    // protection attributes
-    input                     PSEL,     // slave select
-    input                     PENABLE,  // enable (ACCESS phase)
-    input                     PWRITE,   // 1 = write, 0 = read
-    input  [DATA_WIDTH-1:0]   PWDATA,   // write data
-    input  [DATA_WIDTH/8-1:0] PSTRB,    // byte strobes
+### Global
 
-    // Slave outputs
-    output [DATA_WIDTH-1:0]   PRDATA,   // read data
-    output                    PREADY,   // transfer complete
-    output                    PSLVERR   // transfer error
-);
-```
+| Port | Direction | Description |
+|------|-----------|-------------|
+| `PCLK` | input | Bus clock |
+| `PRESETn` | input | Active-low synchronous reset |
 
----
+### Slave Inputs
 
-## APB Transfer State Machine
+| Port | Direction | Description |
+|------|-----------|-------------|
+| `PADDR` | input | Byte address |
+| `PPROT` | input | Protection attributes (3 bits) |
+| `PSEL` | input | Slave select |
+| `PENABLE` | input | Enable (ACCESS phase) |
+| `PWRITE` | input | 1 = write, 0 = read |
+| `PWDATA` | input | Write data |
+| `PSTRB` | input | Byte strobes |
+
+### Slave Outputs
+
+| Port | Direction | Description |
+|------|-----------|-------------|
+| `PRDATA` | output | Read data |
+| `PREADY` | output | Transfer complete |
+| `PSLVERR` | output | Transfer error |
+
+## Operation
+
+The slave implements the three-state APB transfer FSM:
 
 ```
          PSEL=0
@@ -89,22 +92,28 @@ module apb_slave #(
               └── no  ──►  IDLE
 ```
 
-### Signal behaviour per phase
-
 | Phase  | `PSEL` | `PENABLE` | `PREADY` | Description |
 |--------|--------|-----------|----------|-------------|
 | IDLE   | 0      | 0         | 0        | Bus idle |
 | SETUP  | 1      | 0         | 0        | Address / control presented |
 | ACCESS | 1      | 1         | 1        | Data transferred; `PSLVERR` valid |
 
----
+### Write Strobes (PSTRB)
+
+Each bit of `PSTRB` gates one byte lane of the write data; unasserted lanes retain their previous value.
+
+| `PSTRB` | Bytes written |
+|---------|---------------|
+| `4'b0001` | [7:0] only |
+| `4'b0011` | [15:0] |
+| `4'b1111` | full 32-bit word |
 
 ## Address Map
 
 The register file is word-addressed. With the default `NUM_REGS = 16`:
 
 | Byte Address | Register |
-|---|---|
+|--------------|----------|
 | `0x00` | REG0 |
 | `0x04` | REG1 |
 | `0x08` | REG2 |
@@ -113,38 +122,46 @@ The register file is word-addressed. With the default `NUM_REGS = 16`:
 
 Accesses to misaligned addresses (bits [1:0] ≠ 0) or addresses above `(NUM_REGS-1)*4` return `PSLVERR = 1`.
 
----
+## Instantiation
 
-## Write Strobes (PSTRB)
+```verilog
+apb_slave #(
+    .ADDR_WIDTH(32),
+    .DATA_WIDTH(32),
+    .NUM_REGS  (16)
+) u_apb_slave (
+    .PCLK   (clk),
+    .PRESETn(rst_n),
 
-Each bit of `PSTRB` gates one byte lane of the write data:
+    // Slave inputs
+    .PADDR  (PADDR),
+    .PPROT  (PPROT),
+    .PSEL   (PSEL),
+    .PENABLE(PENABLE),
+    .PWRITE (PWRITE),
+    .PWDATA (PWDATA),
+    .PSTRB  (PSTRB),
 
-| `PSTRB` | Bytes written |
-|---------|---------------|
-| `4'b0001` | [7:0] only |
-| `4'b0011` | [15:0] |
-| `4'b1111` | full 32-bit word |
-
-Unasserted byte lanes retain their previous value.
-
----
+    // Slave outputs
+    .PRDATA (PRDATA),
+    .PREADY (PREADY),
+    .PSLVERR(PSLVERR)
+);
+```
 
 ## Simulation
 
-**Requirements:** [Icarus Verilog](https://steveicarus.github.io/iverilog/) (`iverilog` / `vvp`)
+Requires [Icarus Verilog](https://steveicarus.github.io/iverilog/) (`iverilog` / `vvp`). Optional [GTKWave](https://gtkwave.sourceforge.net/) for waveforms.
 
 ```bash
-# Run all tests
-make run
-
-# Open waveform in GTKWave (runs simulation first)
-make waves
-
-# Remove simulation artefacts
-make clean
+make run      # compile RTL + testbench and run the simulation
+make waves    # run, then open the waveform in GTKWave
+make clean    # remove the sim/ build directory
 ```
 
-### Test cases
+Build artefacts (the compiled binary, `*.vcd`, and `sim.log`) are written to the git-ignored `sim/` directory.
+
+### Test Cases
 
 | ID | Description |
 |----|-------------|
@@ -154,25 +171,22 @@ make clean
 | TC3 | Misaligned address → `PSLVERR` asserted |
 | TC3b | Out-of-range address → `PSLVERR` asserted |
 | TC4 | Back-to-back write transfers (no idle cycle) |
-| TC5 | `PRESETn` clears register file |
+| TC5 | `PRESETn` clears the register file |
 
 Expected output:
+
 ```
 Results: 23 PASS  /  0 FAIL
 ALL TESTS PASSED
 ```
 
----
-
 ## Synthesis Notes
 
 - Targets any synchronous FPGA or ASIC flow.
-- No latches; all state held in `always @(posedge PCLK or negedge PRESETn)`.
+- No latches; all state is held in `always @(posedge PCLK or negedge PRESETn)`.
 - `NUM_REGS` must be a power of 2 for the `$clog2`-based address decode to work correctly.
 - `PPROT` is wired to the port but not acted upon internally — extend the access-control logic in the ACCESS state as needed.
 
----
-
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+Released under the MIT License — see [LICENSE](LICENSE).
